@@ -445,8 +445,22 @@ OBSERVATION = """[{tool}]
 {text}"""
 
 
+SUBMISSION_RETRY = """## Finish with submit_operations
+
+The previous run on this conversation ended before submit_operations accepted a list. What it did:
+
+{transcript}
+
+Call submit_operations now with every operation for this conversation. When it holds nothing
+worth keeping, submit one operation with op skip."""
+
+
 def format_retry(reply: str) -> str:
     return FORMAT_RETRY.format(reply=reply.strip() or "(empty)")
+
+
+def submission_retry(transcript: str) -> str:
+    return SUBMISSION_RETRY.format(transcript=transcript.strip() or "(no tool calls)")
 
 
 def tool_round(reply: str, observations: str) -> str:

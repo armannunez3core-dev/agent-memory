@@ -164,8 +164,10 @@ def test_live_claude_recovers_from_a_tool_error_in_the_same_run(tmp_path):
         assert [operation["op"] for operation in write_toolkit.submission] == ["skip"]
 
 
-def test_live_claude_refused_submission_leaves_store_and_watermark_unchanged(tmp_path):
-    with case("write-refused", "a refused run writes nothing, holds the watermark") as entry:
+def test_live_claude_run_ending_on_a_refusal_is_retried_once_and_fails_safe(tmp_path):
+    with case(
+        "write-refused-retry", "a refused run gets one more run, then lands or holds"
+    ) as entry:
         store = _store(tmp_path)
         store.config.write.event_lane = False
         before = _files(store)
@@ -176,20 +178,31 @@ def test_live_claude_refused_submission_leaves_store_and_watermark_unchanged(tmp
             "run with a one-line text reply and call no further tools."
         )
         lines = ["user: Project aurora's build cache lives in /var/cache/aurora."]
-        with pytest.raises(ValidationError, match="submitted no operations"):
-            try:
-                distill.distill(
-                    store, "live-refused", _messages(store, "live-refused", lines), reasoner
-                )
-            finally:
-                entry.update(describe(reasoner))
+        report = None
+        try:
+            report = distill.distill(
+                store, "live-refused", _messages(store, "live-refused", lines), reasoner
+            )
+        except ValidationError as error:
+            assert "submitted no operations" in str(error)
+        finally:
+            entry.update(describe(reasoner))
         submissions = [
             call for call in reasoner.record["calls"] if call["name"] == toolkit.TOOL_SUBMIT
         ]
-        assert submissions and all(call["is_error"] for call in submissions)
-        assert reasoner.record["submission"] is None
-        assert _files(store) == before
-        assert Watermark(store.layout, store.clock).read("live-refused").distilled == 0
+        assert submissions[0]["is_error"]
+        assert len(reasoner.host.results) <= 2
+        settled = Watermark(store.layout, store.clock).read("live-refused").distilled
+        if report is None:
+            assert len(reasoner.host.results) == 2
+            assert reasoner.record["submission"] is None
+            assert _files(store) == before
+            assert settled == 0
+        else:
+            assert not submissions[-1]["is_error"]
+            for name in report.batches[0].written:
+                assert "aurora" in store.find(name).to_text().lower()
+            assert settled == len(lines)
 
 
 def test_live_claude_host_timeout_fails_closed(tmp_path):

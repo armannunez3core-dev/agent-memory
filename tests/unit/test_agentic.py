@@ -2,7 +2,10 @@
 
 import json
 
+import pytest
 from agent_memory.core import agentic, distill, prompts, reconcile, sessions, toolkit
+from agent_memory.core.errors import ValidationError
+from agent_memory.core.watermark import Watermark
 
 BRIEF = prompts.Brief(instructions="instructions", material="material")
 LINES = [
@@ -212,6 +215,105 @@ def test_a_tool_reasoner_that_submits_nothing_yields_an_error_and_no_operations(
     outcome = agentic.negotiate(store, sheet, BRIEF, reasoner, store.config.write)
     assert outcome.specs == []
     assert outcome.errors
+
+
+class RunScriptedToolReasoner:
+    """A native tool-use reasoner whose every run follows its own script."""
+
+    def __init__(self, *runs):
+        self.runs = list(runs)
+        self.conversations = []
+
+    def converse(self, instructions, material, kit):
+        self.conversations.append((instructions, material))
+        script = self.runs.pop(0) if self.runs else ()
+        if isinstance(script, Exception):
+            raise script
+        for name, arguments in script:
+            kit.call(name, arguments)
+
+    def __call__(self, prompt):
+        raise AssertionError("a tool reasoner negotiates through its tools")
+
+
+SKIP = json.dumps({"type": "fact", "op": "skip"})
+
+
+def test_a_tool_reasoner_that_stops_before_submitting_is_asked_once_more_and_its_skip_counts(
+    store,
+):
+    messages = _messages(store)
+    sheet = _empty_sheet(store, messages)
+    reasoner = RunScriptedToolReasoner([_look("queue timeout")], [_submit(SKIP)])
+    outcome = agentic.negotiate(store, sheet, BRIEF, reasoner, store.config.write)
+    assert outcome.errors == []
+    assert outcome.specs == [json.loads(SKIP)]
+    assert len(reasoner.conversations) == 2
+    first, second = reasoner.conversations
+    assert second[0] == first[0] == BRIEF.tool_system()
+    assert first[1] == BRIEF.material
+    assert second[1].startswith(BRIEF.material)
+    assert toolkit.TOOL_SUBMIT in second[1][len(BRIEF.material) :]
+    assert "queue timeout" in second[1][len(BRIEF.material) :]
+    assert outcome.rounds == 2
+
+
+def test_the_retry_material_carries_the_refusal_of_the_first_run(store):
+    old = _existing(store)
+    messages = _messages(store)
+    sheet = _empty_sheet(store, messages)
+    reasoner = RunScriptedToolReasoner([_submit(_supersede(old.name))], [_submit(SKIP)])
+    outcome = agentic.negotiate(store, sheet, BRIEF, reasoner, store.config.write)
+    assert outcome.errors == []
+    closing = reasoner.conversations[1][1][len(BRIEF.material) :]
+    assert "Nothing was accepted" in closing
+    assert "handle" in closing
+
+
+def test_a_tool_reasoner_accepted_in_its_first_run_is_never_run_again(store):
+    messages = _messages(store)
+    sheet = _empty_sheet(store, messages)
+    reasoner = RunScriptedToolReasoner([_submit(SKIP)], [_submit(SKIP)])
+    outcome = agentic.negotiate(store, sheet, BRIEF, reasoner, store.config.write)
+    assert outcome.errors == []
+    assert len(reasoner.conversations) == 1
+
+
+def test_a_tool_reasoner_that_submits_nothing_twice_fails_closed_after_one_retry(store):
+    messages = _messages(store)
+    sheet = _empty_sheet(store, messages)
+    reasoner = RunScriptedToolReasoner(
+        [_look("queue timeout")], [_look("queue timeout")], [_submit(SKIP)]
+    )
+    outcome = agentic.negotiate(store, sheet, BRIEF, reasoner, store.config.write)
+    assert outcome.specs == []
+    assert [error.field for error in outcome.errors] == ["response"]
+    assert len(reasoner.conversations) == 2
+
+
+def test_a_reasoner_failure_propagates_without_a_retry(store):
+    messages = _messages(store)
+    sheet = _empty_sheet(store, messages)
+    reasoner = RunScriptedToolReasoner(RuntimeError("host timed out"), [_submit(SKIP)])
+    with pytest.raises(RuntimeError, match="host timed out"):
+        agentic.negotiate(store, sheet, BRIEF, reasoner, store.config.write)
+    assert len(reasoner.conversations) == 1
+
+
+def test_a_skip_on_the_retry_settles_the_watermark_and_writes_nothing(store):
+    messages = _messages(store)
+    reasoner = RunScriptedToolReasoner([_look("queue timeout")], [_submit(SKIP)])
+    report = distill.distill(store, "boundary", messages, reasoner)
+    assert report.batches[0].written == ()
+    assert Watermark(store.layout, store.clock).read("boundary").distilled == len(LINES)
+
+
+def test_two_runs_without_a_submission_hold_the_watermark(store):
+    messages = _messages(store)
+    reasoner = RunScriptedToolReasoner([_look("queue timeout")], [])
+    with pytest.raises(ValidationError, match="submitted no operations"):
+        distill.distill(store, "boundary", messages, reasoner)
+    assert Watermark(store.layout, store.clock).read("boundary").distilled == 0
 
 
 def test_distill_through_a_tool_reasoner_writes_and_reports_its_calls(store):

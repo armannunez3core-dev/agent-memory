@@ -43,9 +43,12 @@ prompt file because their CLIs have no system-prompt replacement flag. No transp
 (Invariant 8). On a host transport the toolkit state crosses the process boundary through the
 batch's private scratch directory: seeded before the run, absorbed after it.
 
-A run that ends without an accepted submission writes nothing and leaves the archive backlog and
-Watermark untouched. Host and endpoint failures follow the attribution rules in
-[Host adapters](host-adapters.md).
+A run that ends cleanly without an accepted submission gets one more run over the same toolkit,
+its material closed by what the first run did and a request to submit. Why: a reasoner that stops
+after looking has usually judged the batch empty, and the text protocol already grants an
+unreadable reply the same single chance. If the second run also ends without one, the batch writes
+nothing and leaves the archive backlog and Watermark untouched. Host and endpoint failures are not
+retried here; they follow the attribution rules in [Host adapters](host-adapters.md).
 
 Hosts without a verified MCP posture keep the line-oriented text protocol: the library runs the
 loop, parses looks and operations from plain text, and calls the same toolkit for recall and read.

@@ -29,6 +29,7 @@ KEY_NAME = toolkit.ARG_NAME
 FENCE = "```"
 EXTENSION_ROUNDS = 1
 FORMAT_RETRIES = 1
+SUBMISSION_RETRIES = 1
 
 Ask = "Callable[[str], str]"
 
@@ -62,6 +63,11 @@ def negotiate(
 
 def _converse(kit: toolkit.WriteToolkit, brief: prompts.Brief, ask: ToolReasoner) -> Outcome:
     ask.converse(brief.tool_system(), brief.material, kit)
+    for _ in range(SUBMISSION_RETRIES):
+        if kit.submission is not None:
+            break
+        closing = prompts.submission_retry(kit.transcript())
+        ask.converse(brief.tool_system(), "\n\n".join((brief.material, closing)), kit)
     errors = (
         []
         if kit.submission is not None
